@@ -31,11 +31,13 @@ A small droplet is enough (1 vCPU / 1 GB, Ubuntu 24.04).
    Put the public half of a new SSH key pair into `/home/deploy/.ssh/authorized_keys`.
 4. **Firewall**: allow 22, 80 and 443 (`ufw allow OpenSSH && ufw allow 80,443/tcp && ufw allow 443/udp && ufw enable`).
 5. **Configuration**: copy `deploy/.env.example` to `/opt/zentask/.env` and fill it in. Generate `APP_SECRET` and `POSTGRES_PASSWORD` with `openssl rand -hex 32`.
-6. **GitHub** (Settings → Secrets and variables → Actions):
-   - variables: `DROPLET_HOST` (IP or host name), `DROPLET_USER` (`deploy`), `DOMAIN`
-   - secrets: `DROPLET_SSH_KEY` (the private key), `DROPLET_KNOWN_HOSTS` (output of `ssh-keyscan <host>`)
+6. **GitHub** (Settings → Secrets and variables → Actions → *Secrets*). Everything is a secret, because the repository is public and secrets are masked in the logs:
+   - `DROPLET_HOST` (IP or host name), `DROPLET_USER` (`deploy`), `DOMAIN`
+   - `DROPLET_SSH_KEY` (the private key), `DROPLET_KNOWN_HOSTS` (output of `ssh-keyscan <host>`)
 
-Then push to `main`, or run the **Deploy** workflow by hand. Without `DROPLET_HOST` the workflow still builds and pushes the images, and skips the deploy step.
+   Workflows started from forks never receive these secrets, and the deploy runs only on pushes to `main`.
+
+Then push to `main`, or run the **Deploy** workflow by hand. Without the `DROPLET_HOST` secret the workflow still builds and pushes the images, and skips the deploy step.
 
 ## Operations
 

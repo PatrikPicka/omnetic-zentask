@@ -2,9 +2,9 @@ name: Deploy
 
 # main → tests → images on GHCR (tagged with the commit SHA) → droplet over SSH → health check.
 #
-# Repository settings (Settings → Secrets and variables → Actions):
-#   variables: DROPLET_HOST, DROPLET_USER, DOMAIN   (without DROPLET_HOST the deploy job is skipped)
-#   secrets:   DROPLET_SSH_KEY (private key), DROPLET_KNOWN_HOSTS (output of `ssh-keyscan <host>`)
+# Repository secrets (Settings → Secrets and variables → Actions), all of them, because the repository is public:
+#   DROPLET_HOST, DROPLET_USER, DOMAIN   (without DROPLET_HOST the deploy job is skipped)
+#   DROPLET_SSH_KEY (private key), DROPLET_KNOWN_HOSTS (output of `ssh-keyscan <host>`)
 # One-time server setup: _documents/deployment.md
 
 on:
@@ -59,20 +59,34 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
+  # A job-level `if` cannot read secrets, so this job turns "is a droplet configured?" into a plain output.
+  configured:
+    name: Droplet configured?
+    runs-on: ubuntu-latest
+    outputs:
+      droplet: ${{ steps.check.outputs.droplet }}
+    steps:
+      - id: check
+        env:
+          DROPLET_HOST: ${{ secrets.DROPLET_HOST }}
+        run: |
+          if [ -n "$DROPLET_HOST" ]; then
+            echo "droplet=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::DROPLET_HOST is not set: images are pushed, the deploy is skipped."
+          fi
+
   deploy:
     name: Deploy to the droplet
-    needs: images
-    if: vars.DROPLET_HOST != ''
+    needs: [images, configured]
+    if: needs.configured.outputs.droplet == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: production
-      url: https://${{ vars.DOMAIN }}
+    environment: production # no url: it would have to come from a secret, which GitHub does not allow there
     permissions:
       contents: read
       packages: read
     env:
-      TARGET: ${{ vars.DROPLET_USER }}@${{ vars.DROPLET_HOST }}
       APP_DIR: /opt/zentask
     steps:
       - uses: actions/checkout@v4
@@ -83,7 +97,7 @@ jobs:
           echo "${{ secrets.DROPLET_SSH_KEY }}" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
           echo "${{ secrets.DROPLET_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
           printf 'Host droplet\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' \
-            "${{ vars.DROPLET_HOST }}" "${{ vars.DROPLET_USER }}" > ~/.ssh/config
+            "${{ secrets.DROPLET_HOST }}" "${{ secrets.DROPLET_USER }}" > ~/.ssh/config
 
       - name: Copy the stack definition
         run: scp deploy/docker-compose.prod.yml deploy/Caddyfile deploy/deploy.sh "droplet:${APP_DIR}/"
@@ -98,7 +112,7 @@ jobs:
       - name: Health check
         run: |
           for i in $(seq 1 30); do
-            if curl -fsS "https://${{ vars.DOMAIN }}/api/v1/health" | grep -q '"database":true'; then
+            if curl -fsS "https://${{ secrets.DOMAIN }}/api/v1/health" | grep -q '"database":true'; then
               echo "Healthy"; exit 0
             fi
             sleep 2
