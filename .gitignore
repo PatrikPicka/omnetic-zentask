@@ -1,6 +1,5 @@
-# Local environment
-.env
-!.env.example
+# Local environment (only the root one: api/.env holds Symfony's committed dev defaults, no secrets)
+/.env
 deploy/.env
 
 # OS / IDE
