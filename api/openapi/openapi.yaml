@@ -1,0 +1,632 @@
+openapi: 3.1.0
+info:
+  title: Zentask API
+  version: 1.0.0
+  description: |
+    REST API of Zentask — todos organised in spaces, each todo with a Jira-like key (`OMN-00001`).
+
+    **Authentication** is a server-side session: `POST /api/v1/auth/login` (or `register`) sets the HttpOnly
+    cookie `zentask_session`; every other endpoint reads it. No token is ever handed to JavaScript.
+
+    **CSRF**: every `POST`, `PATCH` and `DELETE` must send the header `X-Requested-With: zentask`. Browsers cannot
+    add a custom header to a cross-site request without a CORS preflight, which this API never allows. Requests
+    without it are rejected with `403 csrf`. (Swagger UI on `/api/docs` adds the header for you.)
+
+    **Ownership**: a user only ever sees their own spaces and todos. Anything else answers `404`, exactly like a
+    record that does not exist — the API never confirms that someone else's data exists.
+
+    **Errors** always have the shape of `Error`; `message` is safe to show to the user, `violations` maps request
+    fields to messages on `422 validation_failed`.
+
+    **Todo keys** are `<space prefix>-<number>`, the number padded to `TODO_KEY_DIGITS` (default 5). Numbers are
+    sequential per space, unique, and never reused — not even after a todo or a whole space is deleted.
+servers:
+  - url: /
+    description: The same origin as the web app (Vite proxies /api in development).
+
+tags:
+  - name: Auth
+  - name: Spaces
+  - name: Todos
+  - name: Documents
+    description: Developer documentation from the repository's `_documents` folder.
+  - name: System
+
+security:
+  - sessionCookie: []
+
+paths:
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Create an account and sign in
+      description: Creates the user with a first space (prefix `TODO_KEY_DEFAULT_PREFIX`, `ZEN` by default) and starts the session.
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '201':
+          description: Registered and signed in. The response sets the `zentask_session` cookie.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in
+      description: Usernames are case-insensitive. After 5 wrong attempts per username and IP the login is blocked for 15 minutes.
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '200':
+          description: Signed in. The response sets the `zentask_session` cookie.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401':
+          description: Wrong username or password (`invalid_credentials`), or too many attempts.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403': { $ref: '#/components/responses/Csrf' }
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Sign out
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '204': { description: Signed out; the session is destroyed. }
+        '403': { $ref: '#/components/responses/Csrf' }
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      operationId: me
+      summary: The signed-in user
+      security:
+        - sessionCookie: []
+        - {}
+      responses:
+        '200':
+          description: The signed-in user.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /api/v1/spaces:
+    get:
+      tags: [Spaces]
+      operationId: listSpaces
+      summary: The user's spaces
+      description: Oldest first; the first one is where todos go when no space is given.
+      responses:
+        '200':
+          description: The spaces.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Space' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [Spaces]
+      operationId: createSpace
+      summary: Create a space
+      description: |
+        The prefix is normalised to upper case and must be unique among the user's spaces — deleted ones included,
+        so keys are never handed out twice. Other users may use the same prefix. The prefix cannot be changed later.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpaceCreate' }
+      responses:
+        '201':
+          description: The new space.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Space' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/v1/spaces/prefix-availability:
+    get:
+      tags: [Spaces]
+      operationId: checkSpacePrefix
+      summary: Is a prefix valid and still free?
+      description: Live check for the "new space" form. `POST /spaces` enforces the same rule.
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          schema: { type: string, example: omn }
+      responses:
+        '200':
+          description: The normalised prefix and whether it can be used.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrefixAvailability' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /api/v1/spaces/{id}:
+    parameters:
+      - $ref: '#/components/parameters/SpaceId'
+    get:
+      tags: [Spaces]
+      operationId: getSpace
+      summary: One space
+      responses:
+        '200':
+          description: The space.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Space' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Spaces]
+      operationId: updateSpace
+      summary: Rename a space
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpaceUpdate' }
+      responses:
+        '200':
+          description: The updated space.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Space' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      tags: [Spaces]
+      operationId: deleteSpace
+      summary: Delete a space with its todos
+      description: The last remaining space cannot be deleted (`422 business_rule`). The prefix stays reserved.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '204': { description: Deleted. }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/BusinessRule' }
+
+  /api/v1/todos:
+    get:
+      tags: [Todos]
+      operationId: listTodos
+      summary: The user's todos
+      description: Oldest first. All spaces unless `spaceId` is given.
+      parameters:
+        - name: spaceId
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1 }
+        - name: completed
+          in: query
+          required: false
+          description: Only completed (`true`) or only open (`false`) todos.
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: The todos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Todo' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Todos]
+      operationId: createTodo
+      summary: Create a todo
+      description: Gets the next key of its space. Without `spaceId` the todo goes to the user's first space.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TodoCreate' }
+      responses:
+        '201':
+          description: The new todo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Todo' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/v1/todos/{key}:
+    parameters:
+      - $ref: '#/components/parameters/TodoKey'
+    get:
+      tags: [Todos]
+      operationId: getTodo
+      summary: One todo
+      responses:
+        '200':
+          description: The todo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Todo' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Todos]
+      operationId: updateTodo
+      summary: Edit a todo
+      description: 'Only the fields sent change. `"description": null` (or an empty string) removes the description.'
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TodoUpdate' }
+      responses:
+        '200':
+          description: The updated todo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Todo' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      tags: [Todos]
+      operationId: deleteTodo
+      summary: Delete a todo
+      description: Its key is never given to another todo.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '204': { description: Deleted. }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/todos/{key}/complete:
+    parameters:
+      - $ref: '#/components/parameters/TodoKey'
+    post:
+      tags: [Todos]
+      operationId: completeTodo
+      summary: Mark as completed
+      description: Idempotent — completing a completed todo keeps its original `completedAt`.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: The completed todo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Todo' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/todos/{key}/incomplete:
+    parameters:
+      - $ref: '#/components/parameters/TodoKey'
+    post:
+      tags: [Todos]
+      operationId: incompleteTodo
+      summary: Mark as incomplete
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: The reopened todo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Todo' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Csrf' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/documents:
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: Developer documentation pages
+      description: The index (`readme`) first, then alphabetically by title.
+      security: [{}]
+      responses:
+        '200':
+          description: The documents.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/DocumentSummary' }
+
+  /api/v1/documents/{slug}:
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: One documentation page, as Markdown and rendered HTML
+      security: [{}]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$', example: architecture }
+      responses:
+        '200':
+          description: The document.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/health:
+    get:
+      tags: [System]
+      operationId: health
+      summary: Liveness and database check
+      security: [{}]
+      responses:
+        '200':
+          description: The API and its database are up.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503':
+          description: The database is not reachable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: zentask_session
+      description: HttpOnly, SameSite=Lax session cookie set by login/register.
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-Requested-With
+      description: Must be exactly `zentask` on every state-changing request.
+
+  parameters:
+    SpaceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    TodoKey:
+      name: key
+      in: path
+      required: true
+      description: Case-insensitive (`omn-00001` works too).
+      schema: { type: string, pattern: '^[A-Za-z][A-Za-z0-9]{1,9}-\d+$', example: OMN-00001 }
+
+  responses:
+    Unauthenticated:
+      description: Not signed in (`unauthenticated`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Csrf:
+      description: The `X-Requested-With` header is missing (`csrf`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Does not exist or belongs to another user (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Conflicts with existing data (`conflict`), e.g. a prefix taken by a concurrent request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ValidationFailed:
+      description: Invalid input (`validation_failed`); `violations` maps fields to messages.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    BusinessRule:
+      description: A business rule forbids the action (`business_rule`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooManyRequests:
+      description: Rate limit reached (`http_429`); see `Retry-After`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+          pattern: '^[A-Za-z0-9._-]+$'
+          description: Stored in lower case.
+          example: anette
+        password:
+          type: string
+          minLength: 8
+          maxLength: 4096
+          format: password
+          example: correct-horse-battery
+
+    User:
+      type: object
+      required: [id, username, createdAt]
+      properties:
+        id: { type: integer }
+        username: { type: string, example: anette }
+        createdAt: { type: string, format: date-time }
+
+    Space:
+      type: object
+      required: [id, name, prefix, todoCount, openTodoCount, createdAt]
+      properties:
+        id: { type: integer }
+        name: { type: string, example: Omnetic }
+        prefix: { type: string, example: OMN }
+        todoCount: { type: integer, description: Todos in the space (not deleted). }
+        openTodoCount: { type: integer, description: Of them not completed. }
+        createdAt: { type: string, format: date-time }
+
+    SpaceReference:
+      type: object
+      required: [id, name, prefix]
+      properties:
+        id: { type: integer }
+        name: { type: string, example: Omnetic }
+        prefix: { type: string, example: OMN }
+
+    SpaceCreate:
+      type: object
+      required: [name, prefix]
+      properties:
+        name: { type: string, maxLength: 80, example: Omnetic }
+        prefix:
+          type: string
+          pattern: '^[A-Za-z][A-Za-z0-9]{1,9}$'
+          description: 2–10 letters or digits, starting with a letter. Case-insensitive.
+          example: OMN
+
+    SpaceUpdate:
+      type: object
+      properties:
+        name: { type: string, maxLength: 80, example: Omnetic DMS }
+
+    PrefixAvailability:
+      type: object
+      required: [prefix, valid, available]
+      properties:
+        prefix: { type: string, description: Normalised (upper case)., example: OMN }
+        valid: { type: boolean, description: Matches the prefix format. }
+        available: { type: boolean, description: Valid and not used by any of the user's spaces (deleted included). }
+
+    Todo:
+      type: object
+      required: [id, key, number, title, description, completed, completedAt, space, createdAt, updatedAt]
+      properties:
+        id: { type: integer }
+        key: { type: string, example: OMN-00001 }
+        number: { type: integer, description: Sequential number within the space., example: 1 }
+        title: { type: string, example: Meeting with the contributors }
+        description: { type: [string, 'null'], example: Agenda in the shared doc. }
+        completed: { type: boolean }
+        completedAt: { type: [string, 'null'], format: date-time }
+        space: { $ref: '#/components/schemas/SpaceReference' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    TodoCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 255, example: Meeting with the contributors }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        spaceId: { type: [integer, 'null'], minimum: 1, description: Default is the user's first space. }
+
+    TodoUpdate:
+      type: object
+      properties:
+        title: { type: string, minLength: 1, maxLength: 255 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        completed: { type: boolean }
+
+    DocumentSummary:
+      type: object
+      required: [slug, title]
+      properties:
+        slug: { type: string, example: architecture }
+        title: { type: string, example: Architecture }
+
+    Document:
+      type: object
+      required: [slug, title, markdown, html]
+      properties:
+        slug: { type: string }
+        title: { type: string }
+        markdown: { type: string }
+        html: { type: string, description: Rendered GitHub-flavoured Markdown; raw HTML in the source is escaped. }
+
+    Health:
+      type: object
+      required: [status, database]
+      properties:
+        status: { type: string, enum: [ok, error] }
+        database: { type: boolean }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Machine-readable reason.
+              enum: [unauthenticated, invalid_credentials, csrf, forbidden, not_found, conflict, validation_failed, business_rule, bad_request, http_400, http_404, http_405, http_415, http_422, http_429, server_error]
+            message: { type: string, description: Safe to show to the user. }
+            violations:
+              type: object
+              additionalProperties: { type: string }
+              description: Field → message, on validation_failed.
+      example:
+        error:
+          code: validation_failed
+          message: Please check the highlighted fields.
+          violations:
+            prefix: You already have a space with the prefix OMN. Keys are never reused, so pick another one.

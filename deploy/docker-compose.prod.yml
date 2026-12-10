@@ -1,0 +1,68 @@
+# Production stack on the droplet: Caddy (HTTPS) → web (SPA + /api) → php-fpm → PostgreSQL.
+# Values come from deploy/.env on the server (see .env.example in this folder); the images are built by CI.
+name: zentask
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+
+  web:
+    image: ${IMAGE_PREFIX:?}/web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      php:
+        condition: service_healthy
+
+  php:
+    image: ${IMAGE_PREFIX:?}/php:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      APP_ENV: prod
+      APP_SECRET: ${APP_SECRET:?set APP_SECRET in deploy/.env}
+      DATABASE_URL: postgresql://zentask:${POSTGRES_PASSWORD:?}@database:5432/zentask?serverVersion=18&charset=utf8
+      DEFAULT_URI: https://${DOMAIN}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+      TRUSTED_PROXIES: PRIVATE_SUBNETS
+      TODO_KEY_DEFAULT_PREFIX: ${TODO_KEY_DEFAULT_PREFIX:-ZEN}
+      TODO_KEY_DIGITS: ${TODO_KEY_DIGITS:-5}
+    volumes:
+      # Sessions survive a deploy (a new container), so nobody is logged out by a release.
+      - sessions:/var/www/api/var/sessions
+    depends_on:
+      database:
+        condition: service_healthy
+
+  database:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zentask
+      POSTGRES_USER: zentask
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U zentask -d zentask']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  caddy-data:
+  caddy-config:
+  sessions:
+  db-data:

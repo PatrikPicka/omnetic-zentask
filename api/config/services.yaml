@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../vendor/symfony/dependency-injection/Loader/schema/services.schema.json
+
+parameters:
+    # Todo key configuration (see _documents/todo-keys.md).
+    app.todo_key.default_prefix: '%env(TODO_KEY_DEFAULT_PREFIX)%'
+    app.todo_key.digits: '%env(int:TODO_KEY_DIGITS)%'
+
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+        bind:
+            'bool $debug': '%kernel.debug%'
+            'string $documentsDir': '%env(resolve:DOCUMENTS_DIR)%'
+            'string $projectDir': '%kernel.project_dir%'
+
+    App\:
+        resource: '../src/'
+        exclude:
+            - '../src/Entity/'
+            - '../src/Kernel.php'
+            - '../src/Utils/'
+
+    App\Business\Todo\TodoKeyFormatter:
+        arguments:
+            $digits: '%app.todo_key.digits%'
+
+    App\Business\Space\SpaceBusiness:
+        arguments:
+            $defaultPrefix: '%app.todo_key.default_prefix%'
+
+when@test:
+    services:
+        app.test.rate_limiter_storage:
+            class: Symfony\Component\RateLimiter\Storage\InMemoryStorage

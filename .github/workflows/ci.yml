@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main] # main runs this through deploy.yml (CI first, then the release)
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API · PHPUnit + PHPStan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # The exact runtime of the project (PHP 8.5.12-FPM Alpine + PostgreSQL 18), not a runner approximation.
+      # The entrypoint installs Composer dependencies and migrates the dev and test databases.
+      - name: Start API and database
+        run: docker compose up -d --build --wait --wait-timeout 300 database php
+
+      - name: PHPUnit
+        run: docker compose exec -T php bin/phpunit
+
+      - name: PHPStan (level 8)
+        run: |
+          docker compose exec -T php bin/console cache:warmup -q
+          docker compose exec -T php vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+      - name: Composer audit
+        run: docker compose exec -T php composer audit --no-dev
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=200
+
+  frontend:
+    name: Frontend · lint, format, types, Jest, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test -- --ci
+      - run: npm run build

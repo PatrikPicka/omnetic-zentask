@@ -1,0 +1,10 @@
+# Local environment
+.env
+!.env.example
+deploy/.env
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp

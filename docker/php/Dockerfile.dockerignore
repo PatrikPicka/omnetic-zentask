@@ -1,0 +1,14 @@
+# Build context is the repository root. Only the API sources, the php config and the docs are needed — never local secrets.
+**
+!api/
+!docker/php/
+!_documents/
+api/.env.local
+api/.env.*.local
+api/.env.local.php
+api/var
+api/vendor
+api/tests
+api/phpunit.dist.xml
+api/.phpunit.cache
+api/.env.test

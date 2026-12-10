@@ -1,0 +1,35 @@
+framework:
+    secret: '%env(APP_SECRET)%'
+    default_locale: en
+    # Requests for any other Host are rejected (Host header injection). Regex list, e.g. '^zentask\.example\.com$'.
+    trusted_hosts: '%env(default::TRUSTED_HOSTS)%'
+    # Caddy (production) terminates TLS and forwards to nginx → php-fpm inside the private Docker network.
+    trusted_proxies: '%env(default::TRUSTED_PROXIES)%'
+    trusted_headers: ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-forwarded-port']
+
+    # Cookie-based auth: the session id lives only in an HttpOnly cookie, never in JS-readable storage.
+    session:
+        name: zentask_session
+        # Not PHP's default /tmp: that is wiped whenever the container is recreated, logging everyone out.
+        handler_id: session.handler.native_file
+        save_path: '%kernel.project_dir%/var/sessions/%kernel.environment%'
+        cookie_httponly: true
+        cookie_samesite: lax
+        cookie_secure: auto
+        cookie_lifetime: 0
+        gc_maxlifetime: 28800
+
+    rate_limiter:
+        register:
+            policy: sliding_window
+            limit: 10
+            interval: '1 hour'
+
+when@test:
+    framework:
+        test: true
+        session:
+            storage_factory_id: session.storage.factory.mock_file
+        rate_limiter:
+            register:
+                policy: no_limit
